@@ -1,4 +1,5 @@
 import web_webview from '@ohos.web.webview';
+import { promptAction } from '@kit.ArkUI';
 
 interface GeolocationInvoker {
   invoke(origin: string, allow: boolean, retain: boolean): void;
@@ -7,6 +8,17 @@ interface GeolocationInvoker {
 interface GeolocationShowEvent {
   origin: string;
   geolocation: GeolocationInvoker;
+}
+
+interface RoutePoint {
+  lat: number;
+  lng: number;
+}
+
+// 用于返回当前位置的接口
+interface Position {
+  lat: number;
+  lng: number;
 }
 
 @Entry
@@ -18,70 +30,168 @@ struct Index {
   @State mockLatitude: number = 39.9042;
   @State mockLongitude: number = 116.4074;
 
+  // 路径移动相关
+  @State routePoints: RoutePoint[] = [
+    { lat: 39.9042, lng: 116.4074 },  // 天安门
+    { lat: 39.9163, lng: 116.3972 },  // 故宫
+    { lat: 39.9389, lng: 116.3523 }   // 颐和园
+  ];
+  @State speed: number = 5;
+  @State isMoving: boolean = false;
+
+  // 添加新点用的输入框绑定
+  @State newPointLat: string = '';
+  @State newPointLng: string = '';
+
+  private intervalId: number = -1;
+  private currentSegmentIndex: number = 0;
+  private currentSegmentProgress: number = 0;
+
   build() {
     Column() {
-      // 地址栏（必须补全）
+      // 地址栏
       Row() {
         TextInput({ text: this.inputUrl, placeholder: '请输入网址' })
           .layoutWeight(1)
-          .onChange((value: string) => {
-            this.inputUrl = value;
-          })
-          .onSubmit(() => {
-            this.loadUrl(this.inputUrl);
-          })
+          .onChange((value: string) => { this.inputUrl = value; })
+          .onSubmit(() => { this.loadUrl(this.inputUrl); })
         Button('前往')
-          .onClick(() => {
-            this.loadUrl(this.inputUrl);
-          })
+          .onClick(() => { this.loadUrl(this.inputUrl); })
         Button('设置')
-          .onClick(() => {
-            this.isSettingShow = !this.isSettingShow;
-          })
+          .onClick(() => { this.isSettingShow = !this.isSettingShow; })
       }
       .width('100%')
       .padding(10)
 
+      // 设置面板（使用 Scroll 实现滚动）
       if (this.isSettingShow) {
-        Column() {
-          Text('设置虚拟位置 (纬度, 经度):')
-          Row() {
-            TextInput({ text: this.mockLatitude.toString() })
-              .layoutWeight(1)
-              .onChange((value: string) => {
-                this.mockLatitude = parseFloat(value);
-              })
-            Text(',')
-            TextInput({ text: this.mockLongitude.toString() })
-              .layoutWeight(1)
-              .onChange((value: string) => {
-                this.mockLongitude = parseFloat(value);
-              })
-          }
-
-          Button('应用并刷新页面')
-            .onClick(() => {
-              try {
+        Scroll() {
+          Column() {
+            // 静态虚拟位置
+            Text('静态虚拟位置')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .margin({ top: 5, bottom: 5 })
+            Row() {
+              Text('纬度:')
+              TextInput({ text: this.mockLatitude.toString() })
+                .layoutWeight(1)
+                .onChange((value: string) => { this.mockLatitude = parseFloat(value); })
+            }
+            Row() {
+              Text('经度:')
+              TextInput({ text: this.mockLongitude.toString() })
+                .layoutWeight(1)
+                .onChange((value: string) => { this.mockLongitude = parseFloat(value); })
+            }
+            Button('应用静态位置并刷新')
+              .onClick(() => {
+                this.stopMove();
+                this.updateMockLocation(this.mockLatitude, this.mockLongitude);
                 this.controller.refresh();
-              } catch (error) {
-                console.error('刷新页面失败: ' + error.message);
+              })
+              .margin({ top: 5, bottom: 10 })
+
+            Divider().margin({ top: 5, bottom: 5 })
+
+            // 路径移动设置
+            Text('路径移动（自动循环）')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .margin({ bottom: 5 })
+            Text('速度 (米/秒):')
+              .fontSize(14)
+            TextInput({ text: this.speed.toString() })
+              .width('100%')
+              .onChange((value: string) => { this.speed = parseFloat(value); })
+
+            Text('路径点列表:')
+              .fontSize(14)
+              .margin({ top: 5 })
+            ForEach(this.routePoints, (point: RoutePoint, index: number) => {
+              Row() {
+                Text(`点${index+1}: (${point.lat.toFixed(4)}, ${point.lng.toFixed(4)})`)
+                  .layoutWeight(1)
+                Button('删除')
+                  .onClick(() => {
+                    this.routePoints.splice(index, 1);
+                  })
+                  .backgroundColor(Color.Red)
               }
+              .width('100%')
+              .margin({ bottom: 2 })
             })
+
+            // 添加新点
+            Text('添加新点:')
+              .fontSize(14)
+              .margin({ top: 5 })
+            Row() {
+              TextInput({ placeholder: '纬度', text: this.newPointLat })
+                .layoutWeight(1)
+                .onChange((value: string) => { this.newPointLat = value; })
+              TextInput({ placeholder: '经度', text: this.newPointLng })
+                .layoutWeight(1)
+                .onChange((value: string) => { this.newPointLng = value; })
+              Button('添加')
+                .onClick(() => {
+                  let lat = parseFloat(this.newPointLat);
+                  let lng = parseFloat(this.newPointLng);
+                  if (!isNaN(lat) && !isNaN(lng)) {
+                    this.routePoints = [...this.routePoints, { lat: lat, lng: lng }];
+                    this.newPointLat = '';
+                    this.newPointLng = '';
+                  } else {
+                    promptAction.showToast({ message: '请输入有效的数字' });
+                  }
+                })
+            }
+
+            Row() {
+              if (!this.isMoving) {
+                Button('开始路径移动')
+                  .onClick(() => {
+                    if (this.routePoints.length < 2) {
+                      promptAction.showToast({ message: '至少需要两个路径点' });
+                      return;
+                    }
+                    this.startMove();
+                  })
+                  .backgroundColor(Color.Green)
+              } else {
+                Button('停止移动')
+                  .onClick(() => {
+                    this.stopMove();
+                  })
+                  .backgroundColor(Color.Red)
+              }
+            }
+            .width('100%')
+            .margin({ top: 10 })
+          }
+          .width('100%')
+          .padding(10)
+          .backgroundColor('#F0F0F0')
         }
-        .width('100%')
-        .padding(10)
-        .backgroundColor('#F0F0F0')
+        .height('60%')
+        .scrollBar(BarState.Auto)
       }
 
+      // WebView
       Web({ src: this.inputUrl, controller: this.controller })
         .geolocationAccess(true)
         .width('100%')
         .layoutWeight(1)
         .onPageEnd(() => {
           this.injectLocationMockScript();
+          if (this.isMoving && this.currentSegmentIndex >= 0) {
+            let pos = this.getCurrentPositionFromProgress();
+            this.updateMockLocation(pos.lat, pos.lng);
+          } else {
+            this.updateMockLocation(this.mockLatitude, this.mockLongitude);
+          }
         })
         .onGeolocationShow((event: GeolocationShowEvent) => {
-          // 为了避免系统弹出权限请求，我们直接允许（因为实际位置会被注入的脚本覆盖）
           event.geolocation.invoke(event.origin, true, false);
         })
     }
@@ -102,56 +212,166 @@ struct Index {
   }
 
   injectLocationMockScript() {
-    const lat = this.mockLatitude;
-    const lng = this.mockLongitude;
     try {
       this.controller.runJavaScript(`
-      (function() {
-        if (window.__locationMockInjected) return;
-        window.__locationMockInjected = true;
+        (function() {
+          if (window.__locationMockInjected) return;
+          window.__locationMockInjected = true;
+          window.__mockLocation = { lat: 0, lng: 0 };
+          window.__watchCallbacks = new Map();
+          window.__nextWatchId = 1;
 
-        navigator.geolocation.getCurrentPosition = function(success, error, options) {
-          var mockPosition = {
-            coords: {
-              latitude: ${lat},
-              longitude: ${lng},
-              accuracy: 10,
-              altitude: null,
-              altitudeAccuracy: null,
-              heading: null,
-              speed: null
-            },
-            timestamp: Date.now()
+          window.__updateMockLocation = function(lat, lng) {
+            window.__mockLocation = { lat: lat, lng: lng };
+            window.__watchCallbacks.forEach((callback, id) => {
+              var position = {
+                coords: {
+                  latitude: lat,
+                  longitude: lng,
+                  accuracy: 10,
+                  altitude: null,
+                  altitudeAccuracy: null,
+                  heading: null,
+                  speed: null
+                },
+                timestamp: Date.now()
+              };
+              callback(position);
+            });
           };
-          success(mockPosition);
-        };
 
-        navigator.geolocation.watchPosition = function(success, error, options) {
-          var mockPosition = {
-            coords: {
-              latitude: ${lat},
-              longitude: ${lng},
-              accuracy: 10,
-              altitude: null,
-              altitudeAccuracy: null,
-              heading: null,
-              speed: null
-            },
-            timestamp: Date.now()
+          navigator.geolocation.getCurrentPosition = function(success, error, options) {
+            var pos = {
+              coords: {
+                latitude: window.__mockLocation.lat,
+                longitude: window.__mockLocation.lng,
+                accuracy: 10,
+                altitude: null,
+                altitudeAccuracy: null,
+                heading: null,
+                speed: null
+              },
+              timestamp: Date.now()
+            };
+            success(pos);
           };
-          success(mockPosition);
-          return 123;
-        };
 
-        navigator.geolocation.clearWatch = function(id) {};
+          navigator.geolocation.watchPosition = function(success, error, options) {
+            var id = window.__nextWatchId++;
+            window.__watchCallbacks.set(id, success);
+            var pos = {
+              coords: {
+                latitude: window.__mockLocation.lat,
+                longitude: window.__mockLocation.lng,
+                accuracy: 10,
+                altitude: null,
+                altitudeAccuracy: null,
+                heading: null,
+                speed: null
+              },
+              timestamp: Date.now()
+            };
+            success(pos);
+            return id;
+          };
 
-        console.log('Location mock injected: (${lat}, ${lng})');
-      })();
-    `, (error) => {
-        if (error) console.error('注入脚本失败: ' + error);
-      });
+          navigator.geolocation.clearWatch = function(id) {
+            window.__watchCallbacks.delete(id);
+          };
+
+          console.log('Location mock injected (dynamic)');
+        })();
+      `);
     } catch (error) {
-      console.error('执行 runJavaScript 时发生异常: ' + error.message);
+      console.error('注入脚本失败: ' + error);
     }
+  }
+
+  updateMockLocation(lat: number, lng: number) {
+    try {
+      this.controller.runJavaScript(`window.__updateMockLocation(${lat}, ${lng});`);
+    } catch (error) {
+      console.error('更新位置失败: ' + error);
+    }
+  }
+
+  startMove() {
+    if (this.routePoints.length < 2) return;
+    this.stopMove();
+    this.isMoving = true;
+    this.currentSegmentIndex = 0;
+    this.currentSegmentProgress = 0;
+    let startPoint = this.routePoints[0];
+    this.updateMockLocation(startPoint.lat, startPoint.lng);
+    this.intervalId = setInterval(() => {
+      if (!this.isMoving) return;
+      this.moveStep();
+    }, 500);
+  }
+
+  stopMove() {
+    if (this.intervalId !== -1) {
+      clearInterval(this.intervalId);
+      this.intervalId = -1;
+    }
+    this.isMoving = false;
+    this.updateMockLocation(this.mockLatitude, this.mockLongitude);
+  }
+
+  moveStep() {
+    if (this.routePoints.length < 2) {
+      this.stopMove();
+      return;
+    }
+    let from = this.routePoints[this.currentSegmentIndex];
+    let to = this.routePoints[(this.currentSegmentIndex + 1) % this.routePoints.length];
+    let distance = this.haversineDistance(from.lat, from.lng, to.lat, to.lng);
+    if (distance <= 0) {
+      this.advanceToNextSegment();
+      return;
+    }
+    let stepDistance = this.speed * 0.5;
+    let stepProgress = stepDistance / distance;
+    let newProgress = this.currentSegmentProgress + stepProgress;
+    if (newProgress >= 1.0) {
+      this.updateMockLocation(to.lat, to.lng);
+      this.advanceToNextSegment();
+    } else {
+      this.currentSegmentProgress = newProgress;
+      let lat = from.lat + (to.lat - from.lat) * newProgress;
+      let lng = from.lng + (to.lng - from.lng) * newProgress;
+      this.updateMockLocation(lat, lng);
+    }
+  }
+
+  advanceToNextSegment() {
+    this.currentSegmentIndex = (this.currentSegmentIndex + 1) % this.routePoints.length;
+    this.currentSegmentProgress = 0;
+    let newStart = this.routePoints[this.currentSegmentIndex];
+    this.updateMockLocation(newStart.lat, newStart.lng);
+  }
+
+  getCurrentPositionFromProgress(): Position {
+    if (this.routePoints.length < 2) {
+      return { lat: this.mockLatitude, lng: this.mockLongitude };
+    }
+    let from = this.routePoints[this.currentSegmentIndex];
+    let to = this.routePoints[(this.currentSegmentIndex + 1) % this.routePoints.length];
+    let lat = from.lat + (to.lat - from.lat) * this.currentSegmentProgress;
+    let lng = from.lng + (to.lng - from.lng) * this.currentSegmentProgress;
+    return { lat: lat, lng: lng };
+  }
+
+  haversineDistance(lat1: number, lon1: number, lat2: number, lon2: number): number {
+    const R = 6371000;
+    const phi1 = lat1 * Math.PI / 180;
+    const phi2 = lat2 * Math.PI / 180;
+    const deltaPhi = (lat2 - lat1) * Math.PI / 180;
+    const deltaLambda = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(deltaPhi/2) * Math.sin(deltaPhi/2) +
+      Math.cos(phi1) * Math.cos(phi2) *
+      Math.sin(deltaLambda/2) * Math.sin(deltaLambda/2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    return R * c;
   }
 }
