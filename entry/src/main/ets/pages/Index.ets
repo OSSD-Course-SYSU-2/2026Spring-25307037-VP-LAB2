@@ -1,5 +1,12 @@
 import web_webview from '@ohos.web.webview';
 import { promptAction } from '@kit.ArkUI';
+import preferences from '@ohos.data.preferences';
+
+const PREF_NAME = 'VirtualLocationSettings';
+const KEY_LATITUDE = 'latitude';
+const KEY_LONGITUDE = 'longitude';
+const KEY_ROUTE_POINTS = 'routePoints';
+const KEY_SPEED = 'speed';
 
 interface GeolocationInvoker {
   invoke(origin: string, allow: boolean, retain: boolean): void;
@@ -15,7 +22,6 @@ interface RoutePoint {
   lng: number;
 }
 
-// 用于返回当前位置的接口
 interface Position {
   lat: number;
   lng: number;
@@ -30,7 +36,6 @@ struct Index {
   @State mockLatitude: number = 39.9042;
   @State mockLongitude: number = 116.4074;
 
-  // 路径移动相关
   @State routePoints: RoutePoint[] = [
     { lat: 39.9042, lng: 116.4074 },  // 天安门
     { lat: 39.9163, lng: 116.3972 },  // 故宫
@@ -39,13 +44,58 @@ struct Index {
   @State speed: number = 5;
   @State isMoving: boolean = false;
 
-  // 添加新点用的输入框绑定
   @State newPointLat: string = '';
   @State newPointLng: string = '';
 
   private intervalId: number = -1;
   private currentSegmentIndex: number = 0;
   private currentSegmentProgress: number = 0;
+  private prefs: preferences.Preferences | null = null;
+
+  aboutToAppear() {
+    this.loadSettings();
+  }
+
+  async loadSettings() {
+    try {
+      this.prefs = await preferences.getPreferences(getContext(this), PREF_NAME);
+      let lat = await this.prefs.get(KEY_LATITUDE, 39.9042) as number;
+      let lng = await this.prefs.get(KEY_LONGITUDE, 116.4074) as number;
+      this.mockLatitude = lat;
+      this.mockLongitude = lng;
+      let spd = await this.prefs.get(KEY_SPEED, 5) as number;
+      this.speed = spd;
+      let pointsStr = await this.prefs.get(KEY_ROUTE_POINTS, '') as string;
+      if (pointsStr) {
+        let points = JSON.parse(pointsStr) as RoutePoint[];
+        if (points.length >= 2) {
+          this.routePoints = points;
+        }
+      }
+    } catch (err) {
+      console.error(`加载设置失败: ${err.message}`);
+    }
+  }
+
+  async saveSetting(key: string, value: number | string) {
+    if (!this.prefs) return;
+    try {
+      await this.prefs.put(key, value);
+      await this.prefs.flush();
+    } catch (err) {
+      console.error(`保存设置失败: ${err.message}`);
+    }
+  }
+
+  async saveRoutePoints() {
+    if (!this.prefs) return;
+    try {
+      await this.prefs.put(KEY_ROUTE_POINTS, JSON.stringify(this.routePoints));
+      await this.prefs.flush();
+    } catch (err) {
+      console.error(`保存路径点失败: ${err.message}`);
+    }
+  }
 
   build() {
     Column() {
@@ -63,11 +113,9 @@ struct Index {
       .width('100%')
       .padding(10)
 
-      // 设置面板（使用 Scroll 实现滚动）
       if (this.isSettingShow) {
         Scroll() {
           Column() {
-            // 静态虚拟位置
             Text('静态虚拟位置')
               .fontSize(16)
               .fontWeight(FontWeight.Bold)
@@ -88,13 +136,14 @@ struct Index {
               .onClick(() => {
                 this.stopMove();
                 this.updateMockLocation(this.mockLatitude, this.mockLongitude);
+                this.saveSetting(KEY_LATITUDE, this.mockLatitude);
+                this.saveSetting(KEY_LONGITUDE, this.mockLongitude);
                 this.controller.refresh();
               })
               .margin({ top: 5, bottom: 10 })
 
             Divider().margin({ top: 5, bottom: 5 })
 
-            // 路径移动设置
             Text('路径移动（自动循环）')
               .fontSize(16)
               .fontWeight(FontWeight.Bold)
@@ -103,7 +152,10 @@ struct Index {
               .fontSize(14)
             TextInput({ text: this.speed.toString() })
               .width('100%')
-              .onChange((value: string) => { this.speed = parseFloat(value); })
+              .onChange((value: string) => {
+                this.speed = parseFloat(value);
+                this.saveSetting(KEY_SPEED, this.speed);
+              })
 
             Text('路径点列表:')
               .fontSize(14)
@@ -115,6 +167,7 @@ struct Index {
                 Button('删除')
                   .onClick(() => {
                     this.routePoints.splice(index, 1);
+                    this.saveRoutePoints();
                   })
                   .backgroundColor(Color.Red)
               }
@@ -122,7 +175,6 @@ struct Index {
               .margin({ bottom: 2 })
             })
 
-            // 添加新点
             Text('添加新点:')
               .fontSize(14)
               .margin({ top: 5 })
@@ -141,6 +193,7 @@ struct Index {
                     this.routePoints = [...this.routePoints, { lat: lat, lng: lng }];
                     this.newPointLat = '';
                     this.newPointLng = '';
+                    this.saveRoutePoints();
                   } else {
                     promptAction.showToast({ message: '请输入有效的数字' });
                   }
@@ -177,7 +230,6 @@ struct Index {
         .scrollBar(BarState.Auto)
       }
 
-      // WebView
       Web({ src: this.inputUrl, controller: this.controller })
         .geolocationAccess(true)
         .width('100%')
@@ -281,9 +333,13 @@ struct Index {
 
           console.log('Location mock injected (dynamic)');
         })();
-      `);
+      `, (err: Error | undefined) => {  // 明确类型，避免 any
+        if (err) {
+          console.error('注入脚本失败: ' + err.message);
+        }
+      });
     } catch (error) {
-      console.error('注入脚本失败: ' + error);
+      console.error('注入脚本异常: ' + error.message);
     }
   }
 
@@ -291,7 +347,7 @@ struct Index {
     try {
       this.controller.runJavaScript(`window.__updateMockLocation(${lat}, ${lng});`);
     } catch (error) {
-      console.error('更新位置失败: ' + error);
+      console.error('更新位置失败: ' + error.message);
     }
   }
 
