@@ -2,6 +2,7 @@ import web_webview from '@ohos.web.webview';
 import preferences from '@ohos.data.preferences';
 import { promptAction } from '@kit.ArkUI';
 import { BreakpointConstants } from '../common/utils/BreakpointSystem';
+import { SettingsPanel } from '../common/components/SettingsPanel';
 
 // ========== 常量定义 ==========
 const PREF_NAME = 'VirtualLocationSettings';
@@ -34,21 +35,24 @@ struct Index {
   // 断点系统响应式变量
   @StorageLink(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = 'md';
 
-  controller: web_webview.WebviewController = new web_webview.WebviewController();
-  @State inputUrl: string = 'https://www.baidu.com';
-  @State isSettingShow: boolean = false;           // 手机端控制设置面板显隐
-  @State mockLatitude: number = 39.9042;
-  @State mockLongitude: number = 116.4074;
-  @State routePoints: RoutePoint[] = [
+  // 关键状态：使用 @StorageLink 自动同步到 AppStorage，支持流转保存
+  @StorageLink('currentUrl') inputUrl: string = 'https://www.baidu.com';
+  @StorageLink('mockLatitude') mockLatitude: number = 39.9042;
+  @StorageLink('mockLongitude') mockLongitude: number = 116.4074;
+  @StorageLink('routePoints') routePoints: RoutePoint[] = [
     { lat: 39.9042, lng: 116.4074 },
     { lat: 39.9163, lng: 116.3972 },
     { lat: 39.9389, lng: 116.3523 }
   ];
-  @State speed: number = 5;
-  @State isMoving: boolean = false;
+  @StorageLink('speed') speed: number = 5;
+  @StorageLink('isMoving') isMoving: boolean = false;
+
+  // 其他 UI 状态（不需要持久化或流转）
+  @State isSettingShow: boolean = false;
   @State newPointLat: string = '';
   @State newPointLng: string = '';
 
+  private controller: web_webview.WebviewController = new web_webview.WebviewController();
   private intervalId: number = -1;
   private currentSegmentIndex: number = 0;
   private currentSegmentProgress: number = 0;
@@ -57,13 +61,17 @@ struct Index {
   // ========== 生命周期 ==========
   aboutToAppear() {
     this.loadSettings();
+    // 如果是从流转恢复，并且有移动状态，自动恢复移动
+    if (this.isMoving) {
+      this.startMove();
+    }
   }
 
   aboutToDisappear() {
     this.stopMove();
   }
 
-  // ========== 持久化方法 ==========
+  // ========== 持久化方法（Preferences 本地存储） ==========
   async loadSettings() {
     try {
       this.prefs = await preferences.getPreferences(getContext(this), PREF_NAME);
@@ -288,7 +296,7 @@ struct Index {
   // ========== UI 构建（响应式布局） ==========
   build() {
     Column() {
-      // 顶栏：地址栏 + 菜单按钮（手机端会多一个“设置”按钮，平板端也可以用同一个）
+      // 顶栏：地址栏 + 菜单按钮
       Row() {
         TextInput({ text: this.inputUrl, placeholder: '请输入网址' })
           .layoutWeight(1)
@@ -297,7 +305,6 @@ struct Index {
         Button('前往')
           .onClick(() => { this.loadUrl(this.inputUrl); })
         if (this.currentBreakpoint === 'sm') {
-          // 手机端显示一个额外的设置按钮（也可复用原有的“设置”按钮，此处保持一致）
           Button('设置')
             .onClick(() => { this.isSettingShow = !this.isSettingShow; })
         }
@@ -305,22 +312,19 @@ struct Index {
       .width('100%')
       .padding(10)
 
-      // 主内容区域：根据断点采用不同布局
+      // 主内容
       if (this.currentBreakpoint === 'sm') {
-        // 手机布局：设置面板与 WebView 上下堆叠，通过 isSettingShow 控制面板显隐
         if (this.isSettingShow) {
           this.SettingsPanel()
         }
         this.WebViewContent()
       } else {
-        // 平板 / 大屏布局：左右分栏，设置面板常驻左侧，WebView 在右侧
         Row() {
           Column() {
             this.SettingsPanel()
           }
           .width('30%')
           .height('100%')
-
           Column() {
             this.WebViewContent()
           }
@@ -333,129 +337,49 @@ struct Index {
     .height('100%')
   }
 
-  // 设置面板（独立 Builder，避免重复代码）
   @Builder
   SettingsPanel() {
-    Column() {
-      Scroll() {
-        Column() {
-          Text('静态虚拟位置')
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .margin({ top: 5, bottom: 5 })
-          Row() {
-            Text('纬度:')
-            TextInput({ text: this.mockLatitude.toString() })
-              .layoutWeight(1)
-              .onChange((value: string) => { this.mockLatitude = parseFloat(value); })
-          }
-          Row() {
-            Text('经度:')
-            TextInput({ text: this.mockLongitude.toString() })
-              .layoutWeight(1)
-              .onChange((value: string) => { this.mockLongitude = parseFloat(value); })
-          }
-          Button('应用静态位置并刷新')
-            .onClick(() => {
-              this.stopMove();
-              this.updateMockLocation(this.mockLatitude, this.mockLongitude);
-              this.saveSetting(KEY_LATITUDE, this.mockLatitude);
-              this.saveSetting(KEY_LONGITUDE, this.mockLongitude);
-              this.controller.refresh();
-            })
-            .margin({ top: 5, bottom: 10 })
-
-          Divider().margin({ top: 5, bottom: 5 })
-
-          Text('路径移动（自动循环）')
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .margin({ bottom: 5 })
-          Text('速度 (米/秒):')
-            .fontSize(14)
-          TextInput({ text: this.speed.toString() })
-            .width('100%')
-            .onChange((value: string) => {
-              this.speed = parseFloat(value);
-              this.saveSetting(KEY_SPEED, this.speed);
-            })
-
-          Text('路径点列表:')
-            .fontSize(14)
-            .margin({ top: 5 })
-          ForEach(this.routePoints, (point: RoutePoint, index: number) => {
-            Row() {
-              Text(`点${index+1}: (${point.lat.toFixed(4)}, ${point.lng.toFixed(4)})`)
-                .layoutWeight(1)
-              Button('删除')
-                .onClick(() => {
-                  this.routePoints.splice(index, 1);
-                  this.saveRoutePoints();
-                })
-                .backgroundColor(Color.Red)
-            }
-            .width('100%')
-            .margin({ bottom: 2 })
-          })
-
-          Text('添加新点:')
-            .fontSize(14)
-            .margin({ top: 5 })
-          Row() {
-            TextInput({ placeholder: '纬度', text: this.newPointLat })
-              .layoutWeight(1)
-              .onChange((value: string) => { this.newPointLat = value; })
-            TextInput({ placeholder: '经度', text: this.newPointLng })
-              .layoutWeight(1)
-              .onChange((value: string) => { this.newPointLng = value; })
-            Button('添加')
-              .onClick(() => {
-                let lat = parseFloat(this.newPointLat);
-                let lng = parseFloat(this.newPointLng);
-                if (!isNaN(lat) && !isNaN(lng)) {
-                  this.routePoints = [...this.routePoints, { lat, lng }];
-                  this.newPointLat = '';
-                  this.newPointLng = '';
-                  this.saveRoutePoints();
-                } else {
-                  promptAction.showToast({ message: '请输入有效的数字' });
-                }
-              })
-          }
-
-          Row() {
-            if (!this.isMoving) {
-              Button('开始路径移动')
-                .onClick(() => {
-                  if (this.routePoints.length < 2) {
-                    promptAction.showToast({ message: '至少需要两个路径点' });
-                    return;
-                  }
-                  this.startMove();
-                })
-                .backgroundColor(Color.Green)
-            } else {
-              Button('停止移动')
-                .onClick(() => {
-                  this.stopMove();
-                })
-                .backgroundColor(Color.Red)
-            }
-          }
-          .width('100%')
-          .margin({ top: 10 })
+    SettingsPanel({
+      mockLatitude: $mockLatitude,
+      mockLongitude: $mockLongitude,
+      routePoints: $routePoints,
+      speed: $speed,
+      isMoving: $isMoving,
+      newPointLat: $newPointLat,
+      newPointLng: $newPointLng,
+      onStaticApply: () => {
+        this.stopMove();
+        this.updateMockLocation(this.mockLatitude, this.mockLongitude);
+        this.saveSetting(KEY_LATITUDE, this.mockLatitude);
+        this.saveSetting(KEY_LONGITUDE, this.mockLongitude);
+        this.controller.refresh();
+      },
+      onStartMove: () => {
+        if (this.routePoints.length < 2) {
+          promptAction.showToast({ message: '至少需要两个路径点' });
+          return;
         }
-        .width('100%')
-        .padding(10)
+        this.startMove();
+      },
+      onStopMove: () => {
+        this.stopMove();
+      },
+      onAddPoint: (lat: number, lng: number) => {
+        this.routePoints = [...this.routePoints, { lat, lng }];
+        this.newPointLat = '';
+        this.newPointLng = '';
+        this.saveRoutePoints();
+      },
+      onDeletePoint: (index: number) => {
+        this.routePoints.splice(index, 1);
+        this.saveRoutePoints();
+      },
+      onSpeedChange: (newSpeed: number) => {
+        this.saveSetting(KEY_SPEED, newSpeed);
       }
-      .height('100%')
-      .scrollBar(BarState.Auto)
-    }
-    .width('100%')
-    .backgroundColor('#F0F0F0')
+    })
   }
 
-  // WebView 内容（独立 Builder）
   @Builder
   WebViewContent() {
     Web({ src: this.inputUrl, controller: this.controller })
